@@ -13,6 +13,7 @@ src/
 ├── index.ts         # Main exports and module entry point
 ├── middleware.ts    # Express middleware functions
 ├── ServerTag.ts     # Core functionality (fetching, caching, validation)
+├── html.ts          # Finds where the tag goes in a page, and whether it is there already
 ├── types.ts         # TypeScript type definitions
 ```
 
@@ -20,7 +21,7 @@ src/
 
 - **Vite**: Modern build tool with fast HMR and optimized bundling
 - **TypeScript 5.3**: Latest TypeScript with strict type checking
-- **Dual Output**: Both ES modules (.mjs) and CommonJS (.js) builds
+- **Dual Output**: Both ES modules (.mjs) and CommonJS (.cjs) builds. Never `.js` for the CommonJS one: with `"type": "module"` Node reads it as an ES module, and `require` gets an empty object
 - **Type Declarations**: Auto-generated .d.ts files with source maps
 
 ## Key Features
@@ -78,6 +79,9 @@ npm run clean
 ### Testing
 
 ```bash
+# Unit tests, then the packed tarball installed in a clean folder (needs the npm registry)
+npm test
+
 # Start test app with TypeScript
 npm run dev
 
@@ -200,7 +204,7 @@ export default defineConfig({
     lib: {
       entry: 'src/index.ts',
       formats: ['es', 'cjs'],
-      fileName: (format) => `index.${format === 'es' ? 'mjs' : 'js'}`,
+      fileName: (format) => `index.${format === 'es' ? 'mjs' : 'cjs'}`,
     },
     rollupOptions: {
       external: ['express', 'node-fetch'],
@@ -219,14 +223,19 @@ The package provides both CommonJS and ES module exports:
 
 ```json
 {
-  "main": "dist/index.js",
+  "main": "dist/index.cjs",
   "module": "dist/index.mjs", 
   "types": "dist/index.d.ts",
   "exports": {
     ".": {
-      "import": "./dist/index.mjs",
-      "require": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
     }
   }
 }
@@ -235,7 +244,7 @@ The package provides both CommonJS and ES module exports:
 ### Dependencies
 
 **Runtime**
-- `node-fetch@^3.3.2` - HTTP client for script fetching
+- `node-fetch@^3.3.2` - HTTP client for script fetching. It is ESM only, so load it with `import()`: a static import becomes a `require` in the CommonJS build, which fails
 
 **Development** 
 - `@types/express@^4.17.21` - Express type definitions

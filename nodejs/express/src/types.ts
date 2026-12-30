@@ -60,7 +60,11 @@ export interface ServerTagMiddlewareOptions extends ServerTagConfig {
   domain?: string;
   /** Whether to automatically inject scripts into HTML responses */
   injectIntoHtml?: boolean;
-  /** Where to inject scripts in HTML */
+  /**
+   * Where to inject scripts in HTML. The default, `'<head>'`, is right after the
+   * opening `<head>` tag, above any ad code. Any other string is looked up in the
+   * page, and the tag goes before its first occurrence.
+   */
   injectPosition?: string;
   /** Additional attributes for script tags */
   scriptAttributes?: ScriptAttributes;

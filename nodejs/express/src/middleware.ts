@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import { getScripts, generateScriptTags, withDomain } from './ServerTag.js';
+import { HEAD_START, hasServerTag, insertionIndex } from './html.js';
 import type {
   ServerTagMiddlewareOptions,
   ServerTagMiddleware,
@@ -7,6 +8,22 @@ import type {
   InjectScriptsFunction,
   RenderServerTagsFunction,
 } from './types.js';
+
+/**
+ * Responses whose page has been through automatic injection. When the middleware
+ * runs twice for a request (once for the app, once for the route), the one that
+ * ran last decides, and the other must not add a tag of its own.
+ */
+const injected = new WeakSet<Response>();
+
+/**
+ * Whether `res.send` will send this string as HTML. Without a Content-Type,
+ * Express sets text/html itself, but only inside `send`.
+ */
+function sendsHtml(res: Response): boolean {
+  const contentType = res.get('Content-Type');
+  return !contentType || contentType.includes('text/html');
+}
 
 /**
  * ServerTag Express middleware
@@ -19,7 +36,7 @@ export function serverTagMiddleware(
     domain,
     cacheInterval = 300,
     injectIntoHtml = true,
-    injectPosition = '</head>',
+    injectPosition = HEAD_START,
     scriptAttributes = {},
     onError,
     shouldInject = () => true,
@@ -39,22 +56,18 @@ export function serverTagMiddleware(
       res.locals.serverTagScripts = scriptData.js;
       res.locals.serverTagHtml = generateScriptTags(scriptData.js, scriptAttributes);
 
-      // Auto-inject into HTML responses if enabled
-      if (injectIntoHtml && shouldInject(req, res)) {
-        const originalSend = res.send.bind(res);
+      // Auto-inject into HTML responses if enabled. res.render() sends its page
+      // through res.send() too.
+      if (injectIntoHtml && res.locals.serverTagHtml && shouldInject(req, res)) {
+        const originalSend = res.send.bind(res) as (...args: any[]) => Response;
 
-        res.send = function(this: Response, data: any): Response {
-          // Only inject into HTML responses
-          const contentType = this.get('Content-Type') || '';
-          if (contentType.includes('text/html') && typeof data === 'string') {
-            const scriptsHtml = generateScriptTags(scriptData.js, scriptAttributes);
-            if (scriptsHtml && data.includes(injectPosition)) {
-              // Inject scripts before the specified position
-              data = data.replace(injectPosition, `${scriptsHtml}\n${injectPosition}`);
-            }
+        res.send = function(this: Response, ...args: any[]): Response {
+          if (typeof args[0] === 'string' && sendsHtml(res) && !injected.has(res)) {
+            injected.add(res);
+            args[0] = injectScripts(args[0], scriptData.js, scriptAttributes, injectPosition);
           }
 
-          return originalSend.call(this, data);
+          return originalSend(...args);
         };
       }
 
@@ -76,22 +89,25 @@ export function serverTagMiddleware(
 }
 
 /**
- * Helper function to manually inject scripts into HTML
+ * Helper function to manually inject scripts into HTML. A page that already has
+ * the tag, or has no place for it, comes back unchanged.
  */
 export const injectScripts: InjectScriptsFunction = (
   html: string,
   scripts: string[],
   attributes: ScriptAttributes = {},
-  position: string = '</head>'
+  position: string = HEAD_START
 ): string => {
   if (!html || !scripts || scripts.length === 0) {
     return html;
   }
 
   const scriptsHtml = generateScriptTags(scripts, attributes);
-  if (!scriptsHtml) return html;
+  if (!scriptsHtml || hasServerTag(html, scripts, attributes)) return html;
 
-  return html.replace(position, `${scriptsHtml}\n${position}`);
+  const index = insertionIndex(html, position);
+  if (index === -1) return html;
+  return `${html.slice(0, index)}${scriptsHtml}\n${html.slice(index)}`;
 };
 
 /**

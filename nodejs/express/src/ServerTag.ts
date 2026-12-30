@@ -1,4 +1,3 @@
-import fetch from 'node-fetch';
 import type {
   ServerTagConfig,
   ScriptDataResponse,
@@ -85,6 +84,10 @@ async function fetchScripts(
   };
 
   validateUrl(remoteUrl);
+
+  // node-fetch is ESM only. The CommonJS build can't `require` it before Node
+  // 20.19, but `import()` works there on every version.
+  const { default: fetch } = await import('node-fetch');
 
   let lastError: Error;
 
