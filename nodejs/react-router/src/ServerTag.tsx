@@ -171,15 +171,13 @@ export const ServerTag: React.FC<ServerTagProps> = ({
   const matches = useMatches();
 
   const allScripts = matches.flatMap((match) => {
-    // The data type from `useMatches` can be anything, so we cast and check
-    const data = match.data as ServerTagLoaderData;
+    // React Router 8 has only `loaderData`, and versions before 7.8 only `data`.
+    const { loaderData, data } = match as { loaderData?: unknown; data?: unknown };
 
-    // The loader data for this route might not have scripts, so we check.
-    if (data && Array.isArray(data.js)) {
-      return data.js;
-    }
+    // A route's loader data can be anything, so we cast and check for scripts.
+    const js = ((loaderData ?? data) as Partial<ServerTagLoaderData> | undefined)?.js;
 
-    return [];
+    return Array.isArray(js) ? js : [];
   });
 
   const uniqueScripts = [...new Set(allScripts)];

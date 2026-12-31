@@ -9,7 +9,7 @@ A React Router component for server-side script loading and rendering designed f
 - ⚡ **Caching**: Configurable cache interval to reduce remote requests
 - 🎯 **Custom Rendering**: Override default script rendering with custom callbacks
 - 📘 **TypeScript**: Full TypeScript support with proper type definitions
-- ✅ **React Router Data/Framework Mode**: Built for React Router v7+ data and framework modes
+- ✅ **React Router Data/Framework Mode**: Works with React Router 7 and 8, and with data mode in React Router 6.4+
 - 🔄 **SSR Optimized**: Designed for server-side rendering workflows
 
 ## React Router Modes
@@ -25,6 +25,8 @@ This package is designed specifically for:
 ```bash
 npm install @adunblock/server-tag-react-router
 ```
+
+It uses the React Router your app already has. The examples below import from `react-router` (version 7 and 8); on version 6, import from `react-router-dom` and `react-router-dom/server` instead.
 
 ## Usage
 
@@ -82,7 +84,7 @@ import {
   createStaticHandler,
   createStaticRouter,
   StaticRouterProvider,
-} from 'react-router-dom/server';
+} from 'react-router';
 import { routes } from './app/routes';
 
 export async function render(req: Request) {
@@ -113,7 +115,7 @@ This file hydrates the server-rendered HTML in the browser.
 ```tsx
 // entry.client.tsx
 import { hydrateRoot } from 'react-dom/client';
-import { createBrowserRouter, RouterProvider } from 'react-router-dom';
+import { createBrowserRouter, RouterProvider } from 'react-router';
 import { routes } from './app/routes';
 
 // In a full setup, you would pass hydrationData to createBrowserRouter
@@ -146,7 +148,7 @@ Place `<ServerTag />` in the `<head>` of your root layout. This single component
 ```tsx
 // app/root.tsx
 import ServerTag, { serverTagLoader } from '@adunblock/server-tag-react-router';
-import { Outlet } from 'react-router-dom';
+import { Outlet } from 'react-router';
 
 export async function loader() {
   // Load global scripts for all pages
@@ -423,7 +425,7 @@ This package is designed exclusively for server-side rendering:
 
 ## Browser Compatibility
 
-This package works with all browsers supported by React 19 and React Router DOM 7+ when used in server-side rendering contexts.
+This package works with all browsers supported by your versions of React and React Router when used in server-side rendering contexts.
 
 ## Migration from Client-Side Versions
 
