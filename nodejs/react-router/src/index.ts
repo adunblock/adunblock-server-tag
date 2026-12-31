@@ -6,7 +6,7 @@ import {
   type ServerTagLoaderArgs,
   type ScriptAttributes,
   type ScriptAttributeValue,
-} from "./ServerTag";
+} from "./ServerTag.js";
 
 export {
   ServerTag,

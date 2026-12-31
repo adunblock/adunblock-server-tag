@@ -4,10 +4,10 @@
 A React Router TypeScript package that provides client-side script loading and rendering components for React Router applications. This package supports both React Router data mode and framework mode implementations.
 
 ## Tech Stack
-- **Framework**: React Router 7 (Data & Framework Mode)
+- **Framework**: React Router 7 and 8 (Data & Framework Mode), 6.4+ (Data Mode)
 - **Language**: TypeScript 5
 - **Runtime**: React 18/19
-- **Build**: TypeScript compiler with dual CJS/ESM output
+- **Build**: TypeScript compiler with dual CJS/ESM output. `dist/esm/package.json` (`"type": "module"`) makes Node read `dist/esm` as ES modules, so relative imports in `src/` need their `.js` extension
 
 ## Core Features
 - Client-side script loading and rendering
@@ -35,6 +35,9 @@ npm run test:build
 
 # Start framework mode test app
 npm run test:start
+
+# Run the tests (builds and packs the package, and runs the tarball on React Router 6, 7 and 8)
+npm test
 
 # Run E2E tests
 npm run test:e2e
@@ -88,12 +91,12 @@ export default function HomePage() {
 
 ## Package Information
 - **Name**: @adunblock/server-tag-react-router
-- **Version**: 1.0.0
+- **Version**: 1.3.0
 - **Repository**: https://github.com/adunblock/adunblock-server-tag
 - **License**: ISC
 
 ## Dependencies
-- **Peer Dependencies**: React >=16.8.0, React DOM >=16.8.0, React Router DOM >=6.0.0
+- **Peer Dependencies**: React >=16.8.0, React DOM >=16.8.0, React Router >=6.4.0 (optional, so that npm never installs a second React Router beside the app's own)
 - **Dev Dependencies**: TypeScript 5, @types/react 19, @types/node 20
 
 ## Test Applications
