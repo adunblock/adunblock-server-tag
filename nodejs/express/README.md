@@ -51,6 +51,13 @@ app.get('/', (req, res) => {
 app.listen(3000);
 ```
 
+In a CommonJS app, only the first lines change:
+
+```javascript
+const express = require('express');
+const { serverTagMiddleware } = require('@adunblock/server-tag-express');
+```
+
 ## TypeScript Support
 
 This package is written in TypeScript and provides comprehensive type definitions:
@@ -114,18 +121,23 @@ head
   != serverTagHtml
 ```
 
+Print it above your ad code: the client has to load before the ads do.
+
 ### 2. Auto Injection
 
-Automatically inject scripts into HTML responses:
+On by default. The middleware adds the tag to every HTML page sent with `res.send()` or `res.render()`, right after the opening `<head>` tag, so above your ad code:
 
 ```typescript
 app.use(serverTagMiddleware({
   remoteUrl: 'https://public.adunblocker.com/api/vendor_scripts',
-  injectIntoHtml: true,
-  injectPosition: '</head>', // Where to inject
-  scriptAttributes: { async: true } // Script tag attributes
+  scriptAttributes: { 'data-code': 'ACCOUNT_ID' }
 }));
 ```
+
+- A page that already has the tag gets no second one, whether it printed `serverTagHtml`, used `injectScripts()` or has a script with the same `data-code`.
+- HTML with neither a `<head>` nor an `<html>` tag is a fragment, not a page, and is left alone.
+- Pages sent another way (`res.sendFile()`, `express.static()`, `res.write()`, a Buffer) are not touched. Print the tag in those yourself.
+- To put the tag somewhere else, set `injectPosition` to a piece of your page's HTML, such as `'</head>'` or a comment of your own. The tag goes before its first occurrence.
 
 ### 3. Manual Injection
 
@@ -185,7 +197,7 @@ The middleware sends your site's domain to the sources endpoint as `?domain=`, t
 | `domain` | `string` | `req.hostname` | Your site's domain, sent as `?domain=` |
 | `cacheInterval` | `number` | `300` | Cache duration in seconds |
 | `injectIntoHtml` | `boolean` | `true` | Auto-inject scripts into HTML responses |
-| `injectPosition` | `string` | `'</head>'` | Where to inject scripts in HTML |
+| `injectPosition` | `string` | `'<head>'` | Where to inject scripts in HTML: right after the opening `<head>` tag, or before the first occurrence of any other string |
 | `scriptAttributes` | `ScriptAttributes` | `{async: true}` | Additional attributes for the generated `<script>` tag (e.g. `data-code`) |
 | `onError` | `function` | `undefined` | Custom error handler function |
 | `shouldInject` | `function` | `() => true` | Conditional injection logic |
@@ -199,7 +211,7 @@ const config: ServerTagMiddlewareOptions = {
   remoteUrl: 'https://public.adunblocker.com/api/vendor_scripts',
   cacheInterval: 600, // 10 minutes
   injectIntoHtml: true,
-  injectPosition: '</head>',
+  injectPosition: '<!-- server-tag -->', // Before this comment in your pages
   scriptAttributes: {
     defer: true,
     'data-source': 'server-tag',
@@ -351,9 +363,9 @@ Helper function to manually inject scripts into HTML strings.
 - `html` (string): HTML string to modify
 - `scripts` (string[]): Array of script URLs
 - `attributes` (ScriptAttributes): Script tag attributes
-- `position` (string): Where to inject (default: `'</head>'`)
+- `position` (string): Where to inject (default: `'<head>'`, right after the opening tag)
 
-**Returns:** Modified HTML string
+**Returns:** Modified HTML string, or the same one when it already has the tag or has no such place
 
 ### `renderServerTags(res, attributes)`
 
@@ -449,6 +461,7 @@ nodejs/express/
 │   ├── index.ts         # Main exports
 │   ├── middleware.ts    # Express middleware
 │   ├── ServerTag.ts     # Core functionality
+│   ├── html.ts          # Finds where the tag goes in a page
 │   └── types.ts         # TypeScript types
 ├── test-app/           # Demo application
 │   ├── server.ts       # TypeScript Express server

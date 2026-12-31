@@ -1,10 +1,13 @@
+import { readFileSync } from 'node:fs';
 import { createServer, request, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   serverTagMiddleware,
   generateScriptTags,
+  injectScripts,
   withDomain,
   clearCache,
   getCacheSize,
@@ -162,5 +165,150 @@ describe('serverTagMiddleware', () => {
     expect(html).toBe(
       `<html><head><script data-cfasync="false" nowprocket src="${SCRIPT_1}" async data-code="12345678"></script>\n</head><body></body></html>`
     );
+  });
+});
+
+const CODE = { 'data-code': '12345678' };
+const TAG = `<script data-cfasync="false" nowprocket src="${SCRIPT_1}" async data-code="12345678"></script>`;
+const AD = '<script src="https://ads.example/ad.js"></script>';
+const PAGE = `<!DOCTYPE html><html><head>${AD}</head><body></body></html>`;
+const PAGE_WITH_TAG = `<!DOCTYPE html><html><head>${TAG}\n${AD}</head><body></body></html>`;
+
+type Options = Partial<Parameters<typeof serverTagMiddleware>[0]>;
+
+// One request through the middleware, answered by `handler`.
+function respond(handler: express.RequestHandler, options: Options = {}) {
+  const app = express();
+  app.use(serverTagMiddleware({ remoteUrl: sourcesUrl, retries: 1, scriptAttributes: CODE, ...options }));
+  app.get('/', handler);
+  return get(app, '/', 'publisher.com');
+}
+
+describe('automatic injection', () => {
+  it('injects above the ad code for a plain res.send', async () => {
+    expect(await respond((_req, res) => void res.send(PAGE))).toBe(PAGE_WITH_TAG);
+  });
+
+  it('injects above the ad code after res.type("html")', async () => {
+    expect(await respond((_req, res) => void res.type('html').send(PAGE))).toBe(PAGE_WITH_TAG);
+  });
+
+  describe('res.render', () => {
+    const views = fileURLToPath(new URL('./views', import.meta.url));
+
+    // The view has `<!-- tag -->` where a template would print serverTagHtml.
+    async function render(print: boolean) {
+      const app = express();
+      app.engine('html', (file, options, done) => {
+        const html = readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+        done(null, print ? html.replace('<!-- tag -->', (options as any).serverTagHtml) : html);
+      });
+      app.set('views', views);
+      app.use(serverTagMiddleware({ remoteUrl: sourcesUrl, retries: 1, scriptAttributes: CODE }));
+      app.get('/', (_req, res) => res.render('page.html'));
+      return get(app, '/', 'publisher.com');
+    }
+
+    it('injects right after <head>', async () => {
+      const html = await render(false);
+      expect(html).toContain(`<head>${TAG}\n`);
+      expect(html.split(TAG)).toHaveLength(2);
+      expect(html.indexOf(TAG)).toBeLessThan(html.indexOf(AD));
+    });
+
+    it('adds no second tag when the template printed serverTagHtml', async () => {
+      const html = await render(true);
+      expect(html).toContain(`<head>\n  ${TAG}\n  ${AD}`);
+      expect(html.split(SCRIPT_1)).toHaveLength(2);
+    });
+  });
+
+  it('adds no second tag to a page that has one, however it was printed', async () => {
+    const pages = [
+      (res: express.Response) => `<html><head>${res.locals.serverTagHtml}</head></html>`,
+      (res: express.Response) => injectScripts(PAGE, res.locals.serverTagScripts),
+      () => `<html><head></head><body><script async src='${SCRIPT_1}'></script></body></html>`,
+      // The account's tag with an earlier script URL, in a page the app cached.
+      () => `<html><head>${TAG.replace(SCRIPT_1, 'https://old.example/a.js')}</head></html>`,
+    ];
+    for (const page of pages) {
+      let sent = '';
+      const html = await respond((_req, res) => void res.send((sent = page(res))));
+      expect(html).toBe(sent);
+    }
+  });
+
+  it('still injects when the tag is only mentioned or commented out', async () => {
+    const head = `<link rel="preload" href="${SCRIPT_1}" as="script"><!-- ${TAG} -->`;
+    expect(await respond((_req, res) => void res.send(`<html><head>${head}</head></html>`))).toBe(
+      `<html><head>${TAG}\n${head}</head></html>`
+    );
+  });
+
+  it('prints one tag when the middleware runs for the app and for the route', async () => {
+    // Two lists with no URL in common, as when one of the two is still cached.
+    const otherScript = 'https://three.example/c.js';
+    const other = createServer((_req, res) => res.end(JSON.stringify([otherScript])));
+    const otherUrl = await listen(other);
+    try {
+      const app = express();
+      app.use(serverTagMiddleware({ remoteUrl: sourcesUrl, retries: 1 }));
+      app.get('/', serverTagMiddleware({ remoteUrl: otherUrl, retries: 1 }), (_req, res) => {
+        res.send(PAGE);
+      });
+      expect(await get(app, '/')).toBe(
+        PAGE.replace('<head>', `<head>${generateScriptTags([otherScript])}\n`)
+      );
+    } finally {
+      other.close();
+    }
+  });
+
+  it('leaves everything but HTML pages alone', async () => {
+    const fragment = '<div><header>Hi</header></div>';
+    expect(await respond((_req, res) => void res.send(fragment))).toBe(fragment);
+    expect(await respond((_req, res) => void res.type('text/plain').send(PAGE))).toBe(PAGE);
+    expect(await respond((_req, res) => void res.json({ PAGE }))).toBe(JSON.stringify({ PAGE }));
+    expect(await respond((_req, res) => void res.send({ PAGE }))).toBe(JSON.stringify({ PAGE }));
+  });
+
+  it('honours injectIntoHtml, shouldInject and injectPosition', async () => {
+    const send: express.RequestHandler = (_req, res) => void res.send(PAGE);
+    expect(await respond(send, { injectIntoHtml: false })).toBe(PAGE);
+    expect(await respond(send, { shouldInject: () => false })).toBe(PAGE);
+    expect(await respond(send, { injectPosition: '</head>' })).toBe(
+      PAGE.replace('</head>', `${TAG}\n</head>`)
+    );
+    expect(await respond(send, { injectPosition: '<!-- nowhere -->' })).toBe(PAGE);
+  });
+
+  it('sends the page untouched when the list is empty', async () => {
+    expect(await respond((_req, res) => void res.send(PAGE), { remoteUrl: 'http://127.0.0.1:1/' })).toBe(PAGE);
+  });
+});
+
+describe('injectScripts', () => {
+  it('finds the opening <head> tag whatever its attributes and case', () => {
+    const tag = generateScriptTags([SCRIPT_1]);
+    expect(injectScripts('<HEAD data-x="a>b">x', [SCRIPT_1])).toBe(`<HEAD data-x="a>b">${tag}\nx`);
+    expect(injectScripts('<!-- <head> --><head>x', [SCRIPT_1])).toBe(`<!-- <head> --><head>${tag}\nx`);
+  });
+
+  it('goes after <html> when the page leaves <head> out', () => {
+    expect(injectScripts('<html lang="en"><body><header>', [SCRIPT_1])).toBe(
+      `<html lang="en">${generateScriptTags([SCRIPT_1])}\n<body><header>`
+    );
+  });
+
+  it('keeps $ in an attribute as it is', () => {
+    expect(injectScripts('<head>', [SCRIPT_1], { 'data-x': "$&$'" })).toContain(`data-x="$&$'"`);
+  });
+
+  it('stays fast on large pages with unclosed markup', () => {
+    const started = Date.now();
+    for (const piece of ['<!--', '<script ', '<script a="', "<head '", '<script a="b" ']) {
+      injectScripts(piece.repeat(200_000), [SCRIPT_1]);
+    }
+    expect(Date.now() - started).toBeLessThan(2000);
   });
 });
