@@ -23,13 +23,23 @@ const MAX_CACHE_ENTRIES = 1000;
 
 /**
  * Default configuration
+ *
+ * The lookup sits on the page view path, so it must not hold pages up when the
+ * sources endpoint is slow or down: one page waits for one short attempt, then
+ * no page asks again for RETRY_WAIT_MS.
  */
 const DEFAULT_CONFIG: Required<ServerTagConfig> = {
   cacheInterval: 300, // 5 minutes
-  timeout: 5000, // 5 seconds
-  retries: 3,
+  timeout: 3000, // 3 seconds
+  retries: 1,
   retryDelay: 1000, // 1 second
 };
+
+/** How long to wait before asking again after a failed lookup */
+const RETRY_WAIT_MS = 5 * 60 * 1000;
+
+/** How long the last good list is used while lookups fail */
+const KEEP_LAST_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Validates a URL to ensure it uses HTTP or HTTPS protocol
@@ -92,10 +102,9 @@ async function fetchScripts(
   let lastError: Error;
 
   for (let attempt = 0; attempt < retries; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeout);
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), timeout);
-
       const response = await fetch(remoteUrl, {
         signal: controller.signal,
         headers: {
@@ -104,8 +113,6 @@ async function fetchScripts(
           ...headers,
         },
       });
-
-      clearTimeout(timeoutId);
 
       if (!response.ok) {
         throw new NetworkError(
@@ -135,14 +142,17 @@ async function fetchScripts(
       if (error instanceof Error && error.name === 'AbortError') {
         lastError = new TimeoutError(`Request timeout after ${timeout}ms`);
       }
+    } finally {
+      // Not before the body is read: the server can stall after its headers.
+      clearTimeout(timeoutId);
+    }
 
-      if (attempt < retries - 1) {
-        console.warn(
-          `ServerTag: Attempt ${attempt + 1} failed, retrying in ${retryDelay}ms...`,
-          lastError.message
-        );
-        await new Promise(resolve => setTimeout(resolve, retryDelay));
-      }
+    if (attempt < retries - 1) {
+      console.warn(
+        `ServerTag: Attempt ${attempt + 1} failed, retrying in ${retryDelay}ms...`,
+        lastError.message
+      );
+      await new Promise(resolve => setTimeout(resolve, retryDelay));
     }
   }
 
@@ -150,6 +160,17 @@ async function fetchScripts(
     `Failed to fetch scripts after ${retries} attempts: ${lastError!.message}`,
     remoteUrl
   );
+}
+
+/**
+ * Updates the cache, evicting the oldest entry once it is full
+ */
+function store(cacheKey: string, entry: CacheEntry): void {
+  if (!cache.has(cacheKey) && cache.size >= MAX_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(cacheKey, entry);
 }
 
 /**
@@ -165,37 +186,31 @@ export const getScripts: GetScriptsFunction = async (
 
   // Check cache
   const cached = cache.get(cacheKey);
-  if (cached && (now - cached.timestamp) < (cacheInterval * 1000)) {
-    return cached.data;
+  if (cached) {
+    if ((now - cached.timestamp) < (cacheInterval * 1000) || now < (cached.retryAt ?? 0)) {
+      return cached.data;
+    }
+    // Only this request waits for the new list; the others keep the old one.
+    cached.retryAt = now + RETRY_WAIT_MS;
   }
 
   try {
     // Fetch fresh data
     const data = await fetchScripts(remoteUrl, config);
 
-    // Update cache, evicting the oldest entry once it is full
-    if (!cache.has(cacheKey) && cache.size >= MAX_CACHE_ENTRIES) {
-      const oldest = cache.keys().next().value;
-      if (oldest !== undefined) cache.delete(oldest);
-    }
-    cache.set(cacheKey, {
-      data,
-      timestamp: now,
-    });
-
+    store(cacheKey, { data, timestamp: now });
     return data;
 
   } catch (error) {
     console.error('ServerTag: Error fetching scripts:', (error as Error).message);
 
-    // Return cached data if available, even if expired
-    if (cached) {
-      console.warn('ServerTag: Using expired cached data due to fetch error');
-      return cached.data;
-    }
-
-    // Return empty array as fallback
-    return { js: [] };
+    // Keep the last good list for a day, then none. Read again: another
+    // request's lookup may have succeeded meanwhile.
+    const last = cache.get(cacheKey);
+    const timestamp = last?.timestamp ?? 0;
+    const data = last && now - timestamp < KEEP_LAST_MS ? last.data : { js: [] };
+    store(cacheKey, { data, timestamp, retryAt: now + RETRY_WAIT_MS });
+    return data;
   }
 };
 

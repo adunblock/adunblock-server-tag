@@ -23,8 +23,22 @@ export interface ServerTagProps {
   renderScript?: (jsFiles: { js: string[] }) => React.ReactNode;
 }
 
-const cache: { [url: string]: { data: { js: string[] }; timestamp: number } } =
-  {};
+interface CacheEntry {
+  data: { js: string[] };
+  /** When the last good answer was asked for; 0 before the first one. */
+  timestamp: number;
+  /** No new lookup before this time. */
+  retryAt: number;
+}
+
+const cache: { [url: string]: CacheEntry } = {};
+
+// The lookup sits on the page view path, so it must not hold pages up when the
+// sources endpoint is slow or down: one page waits this long at most, then no
+// page asks again for a while, and the last good list is kept for a day.
+const LOOKUP_TIMEOUT_MS = 3000;
+const RETRY_WAIT_MS = 5 * 60 * 1000;
+const KEEP_LAST_MS = 24 * 60 * 60 * 1000;
 
 /**
  * The cache is keyed by the full sources URL, which carries the site's domain,
@@ -58,6 +72,70 @@ async function requestHost(): Promise<string | undefined> {
   const h = await headers();
   const host = h.get("x-forwarded-host") || h.get("host");
   return host?.split(",")[0].trim() || undefined;
+}
+
+function store(sourcesUrl: string, entry: CacheEntry) {
+  if (!(sourcesUrl in cache)) {
+    const keys = Object.keys(cache);
+    if (keys.length >= MAX_CACHE_ENTRIES) delete cache[keys[0]];
+  }
+  cache[sourcesUrl] = entry;
+}
+
+async function fetchSources(sourcesUrl: string): Promise<{ js: string[] }> {
+  // Validate that the sources URL is a full URL
+  const url = new URL(sourcesUrl);
+  if (!["http:", "https:"].includes(url.protocol)) {
+    throw new Error(
+      `Invalid protocol: ${url.protocol}. Only http: and https: are allowed.`
+    );
+  }
+
+  // The signal covers reading the body too.
+  const response = await fetch(sourcesUrl, {
+    signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
+  });
+  if (!response.ok) {
+    throw new Error(`HTTP error! status: ${response.status}`);
+  }
+
+  const data = await response.json();
+  // New format: API returns array directly instead of object with js property
+  if (Array.isArray(data)) return { js: data };
+  // Backward compatibility: handle old format
+  if (data && typeof data === "object" && Array.isArray(data.js)) {
+    return { js: data.js };
+  }
+  throw new Error("Invalid response format. Expected array or object with js array.");
+}
+
+async function getSources(
+  sourcesUrl: string,
+  cacheInterval: number
+): Promise<{ js: string[] }> {
+  const now = Date.now();
+  const cached = cache[sourcesUrl];
+  if (cached) {
+    if (now - cached.timestamp < cacheInterval * 1000 || now < cached.retryAt) {
+      return cached.data;
+    }
+    // Only this page waits for the new list; the others keep the old one.
+    cached.retryAt = now + RETRY_WAIT_MS;
+  }
+
+  try {
+    const data = await fetchSources(sourcesUrl);
+    store(sourcesUrl, { data, timestamp: now, retryAt: 0 });
+    return data;
+  } catch (error) {
+    console.error("Error fetching remote script:", error);
+    // Read again: another page's lookup may have succeeded meanwhile.
+    const last = cache[sourcesUrl];
+    const timestamp = last ? last.timestamp : 0;
+    const data = last && now - timestamp < KEEP_LAST_MS ? last.data : { js: [] };
+    store(sourcesUrl, { data, timestamp, retryAt: now + RETRY_WAIT_MS });
+    return data;
+  }
 }
 
 /**
@@ -135,42 +213,7 @@ const ServerTag = async ({
     remoteUrl,
     domain !== undefined ? domain : await requestHost()
   );
-  const now = Date.now();
-  const cachedData = cache[sourcesUrl];
-
-  let jsFiles: { js: string[] };
-
-  if (cachedData && now - cachedData.timestamp < cacheInterval * 1000) {
-    jsFiles = cachedData.data;
-  } else {
-    try {
-      // Validate that remoteUrl is a full URL
-      const url = new URL(sourcesUrl);
-      if (!['http:', 'https:'].includes(url.protocol)) {
-        throw new Error(`Invalid protocol: ${url.protocol}. Only http: and https: are allowed.`);
-      }
-
-      const response = await fetch(sourcesUrl);
-      const data = await response.json();
-      // New format: API returns array directly instead of object with js property
-      if (Array.isArray(data)) {
-        jsFiles = { js: data };
-      } else if (data && typeof data === 'object' && Array.isArray(data.js)) {
-        // Backward compatibility: handle old format
-        jsFiles = { js: data.js };
-      } else {
-        throw new Error('Invalid response format. Expected array or object with js array.');
-      }
-      if (!(sourcesUrl in cache)) {
-        const keys = Object.keys(cache);
-        if (keys.length >= MAX_CACHE_ENTRIES) delete cache[keys[0]];
-      }
-      cache[sourcesUrl] = { data: jsFiles, timestamp: now };
-    } catch (error) {
-      console.error("Error fetching remote script:", error);
-      jsFiles = { js: [] };
-    }
-  }
+  const jsFiles = await getSources(sourcesUrl, cacheInterval);
 
   // The default renders only the first URL, the preferred one: the client
   // must load once per page, since each copy runs its own adblock detection

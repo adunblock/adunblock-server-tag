@@ -1,3 +1,4 @@
+import logging
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import requests
@@ -7,6 +8,16 @@ from django.utils.safestring import mark_safe
 from django.utils.html import escape
 
 register = template.Library()
+
+logger = logging.getLogger(__name__)
+
+# The lookup sits on the page view path, so it must not hold pages up when the
+# sources endpoint is slow or down: one page waits this long at most to connect,
+# and again for the answer, then no page asks again for a while, and the last
+# good list is kept for a day.
+LOOKUP_TIMEOUT = 3
+RETRY_WAIT = 300
+KEEP_LAST = 86400
 
 # Printed ahead of `src`, with their default values. Cloudflare Rocket Loader
 # honours `data-cfasync="false"` only when it comes before `src`; `nowprocket`
@@ -44,6 +55,42 @@ def with_domain(remote_url, domain):
     return urlunsplit(parts._replace(query=urlencode(query)))
 
 
+def _fetch_sources(remote_url):
+    response = requests.get(remote_url, timeout=LOOKUP_TIMEOUT)
+    response.raise_for_status()
+    data = response.json()
+    # New format: API returns array directly instead of object with js property
+    if isinstance(data, list):
+        return {'js': data}
+    # Old format: object with js property (backward compatibility)
+    if isinstance(data, dict) and 'js' in data:
+        return data
+    raise ValueError('Expected an array, or an object with a js array')
+
+
+def _get_sources(remote_url, cache_interval):
+    js_files = cache.get(remote_url)
+    if js_files:
+        return js_files
+
+    last_key = f'{remote_url}#last'
+    last = cache.get(last_key)
+    if last:
+        # Only this page waits for the new list; the others keep the old one.
+        cache.set(remote_url, last, RETRY_WAIT)
+    try:
+        js_files = _fetch_sources(remote_url)
+    except (requests.exceptions.RequestException, ValueError) as e:
+        logger.error('Error fetching remote script: %s', e)
+        # Read again: another page's lookup may have succeeded meanwhile.
+        js_files = cache.get(last_key) or {'js': []}
+        cache.set(remote_url, js_files, RETRY_WAIT)
+    else:
+        cache.set(last_key, js_files, KEEP_LAST)
+        cache.set(remote_url, js_files, cache_interval)
+    return js_files
+
+
 def server_tag(remote_url, cache_interval=300, render_script=None, script_attributes=None, domain=None):
     """Render the AdUnblock script tag.
 
@@ -54,28 +101,7 @@ def server_tag(remote_url, cache_interval=300, render_script=None, script_attrib
     receives every URL, as ``{'js': [...]}``.
     """
     remote_url = with_domain(remote_url, domain)
-    cached_data = cache.get(remote_url)
-
-    if cached_data:
-        js_files = cached_data
-    else:
-        try:
-            response = requests.get(remote_url)
-            response.raise_for_status()
-            data = response.json()
-            # New format: API returns array directly instead of object with js property
-            if isinstance(data, list):
-                # New format: array directly
-                js_files = {'js': data}
-            elif isinstance(data, dict) and 'js' in data:
-                # Old format: object with js property (backward compatibility)
-                js_files = data
-            else:
-                js_files = {'js': []}
-            cache.set(remote_url, js_files, cache_interval)
-        except requests.exceptions.RequestException as e:
-            print(f'Error fetching remote script: {e}')
-            js_files = {'js': []}
+    js_files = _get_sources(remote_url, cache_interval)
 
     if render_script:
         return mark_safe(render_script(js_files))

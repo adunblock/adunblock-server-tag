@@ -158,6 +158,8 @@ The default is a plain `<script>`, not `next/script`: React hoists it into `<hea
 | `scriptAttributes` | `ScriptAttributes` | `undefined` | Extra attributes for the generated `<script>` tag (e.g. `data-code`) |
 | `renderScript` | `function` | `undefined` | Custom script rendering function |
 
+If the lookup is slow or fails, a page view waits about 3 seconds at most, then no page asks again for 5 minutes, and the last script URL stays in use for up to a day. After a day without an answer, no tag is printed.
+
 ### Types
 
 ```typescript

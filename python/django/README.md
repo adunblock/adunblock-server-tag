@@ -141,7 +141,7 @@ def custom_script_renderer(js_files):
 - **Template Tag Integration**: Easy-to-use Django template tag
 - **HTTP Client**: Uses requests library for reliable HTTP operations
 - **Caching**: Built-in Django cache integration with configurable TTL
-- **Error Handling**: Graceful error handling with fallback to empty arrays
+- **Error Handling**: If the lookup is slow or fails, a page view waits about 3 seconds at most, then no page asks again for 5 minutes, and the last script URL stays in use for up to a day. After a day without an answer, no tag is printed.
 - **Security**: XSS protection with proper HTML escaping
 - **Django Integration**: Proper Django app structure with apps.py
 

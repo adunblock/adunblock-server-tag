@@ -328,6 +328,8 @@ Async function for loading scripts in React Router loaders. Works with both data
 
 **Returns:** `Promise<ServerTagLoaderData>`
 
+If the lookup is slow or fails, a page view waits about 3 seconds at most, then no page asks again for 5 minutes, and the last script URL stays in use for up to a day. After a day without an answer, no tag is printed.
+
 **Usage Examples:**
 
 ```tsx
@@ -421,7 +423,6 @@ This package is designed exclusively for server-side rendering:
 - Only HTTP and HTTPS URLs are allowed
 - URL validation prevents malicious protocol usage
 - Server-side execution prevents client-side script injection
-- Built-in error handling for failed requests
 
 ## Browser Compatibility
 

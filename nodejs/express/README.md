@@ -196,11 +196,16 @@ The middleware sends your site's domain to the sources endpoint as `?domain=`, t
 | `remoteUrl` | `string` | **Required** | URL to fetch script configuration from |
 | `domain` | `string` | `req.hostname` | Your site's domain, sent as `?domain=` |
 | `cacheInterval` | `number` | `300` | Cache duration in seconds |
+| `timeout` | `number` | `3000` | How long one lookup attempt may take, in milliseconds |
+| `retries` | `number` | `1` | Attempts per lookup; `1` means no second try. Each one adds to how long a page can wait |
+| `retryDelay` | `number` | `1000` | Wait between attempts, in milliseconds |
 | `injectIntoHtml` | `boolean` | `true` | Auto-inject scripts into HTML responses |
 | `injectPosition` | `string` | `'<head>'` | Where to inject scripts in HTML: right after the opening `<head>` tag, or before the first occurrence of any other string |
 | `scriptAttributes` | `ScriptAttributes` | `{async: true}` | Additional attributes for the generated `<script>` tag (e.g. `data-code`) |
 | `onError` | `function` | `undefined` | Custom error handler function |
 | `shouldInject` | `function` | `() => true` | Conditional injection logic |
+
+If the lookup is slow or fails, a page view waits about 3 seconds at most, then no page asks again for 5 minutes, and the last script URL stays in use for up to a day. After a day without an answer, no tag is printed.
 
 ### Advanced Configuration
 

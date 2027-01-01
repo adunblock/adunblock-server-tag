@@ -1,7 +1,9 @@
+import time
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+import requests
 from django.core.cache import cache
 from django.template import engines
 from django.test import RequestFactory
@@ -19,7 +21,7 @@ def sources():
     cache.clear()
     calls = []
 
-    def get(url):
+    def get(url, timeout):
         calls.append(url)
         response = mock.Mock()
         response.json.return_value = [SCRIPT_1, SCRIPT_2]
@@ -106,6 +108,80 @@ def test_cache_is_per_domain(sources):
     server_tag(SOURCES, domain='a.com')
     server_tag(SOURCES, domain='b.com')
     assert domains(sources) == [['a.com'], ['b.com']]
+
+
+class Outage:
+    """A sources endpoint whose answer a test sets, and a clock it can move."""
+
+    def __init__(self, monkeypatch):
+        self.calls = []
+        self.answer = [SCRIPT_1]
+        self.now = time.time()
+        monkeypatch.setattr(time, 'time', lambda: self.now)
+        monkeypatch.setattr(requests, 'get', self.get)
+
+    def get(self, url, timeout):
+        self.calls.append(timeout)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return mock.Mock(**{'json.return_value': self.answer})
+
+    def urls(self):
+        seen = []
+        server_tag(SOURCES, render_script=lambda js_files: seen.extend(js_files['js']) or '')
+        return seen
+
+
+@pytest.fixture
+def outage(sources, monkeypatch):
+    return Outage(monkeypatch)
+
+
+MINUTE = 60
+
+
+def test_failed_lookup_is_tried_again_only_after_five_minutes(outage):
+    outage.answer = requests.exceptions.ReadTimeout()
+    assert outage.urls() == []
+    outage.now += 4 * MINUTE
+    assert outage.urls() == []
+    assert outage.calls == [3]
+
+    outage.answer = [SCRIPT_1]
+    outage.now += 2 * MINUTE
+    assert outage.urls() == [SCRIPT_1]
+
+
+@pytest.mark.parametrize('bad', [requests.exceptions.ConnectionError(), ValueError('not JSON'), {'error': 'x'}])
+def test_last_good_list_is_kept_for_a_day(outage, bad):
+    assert outage.urls() == [SCRIPT_1]
+
+    outage.answer = bad
+    outage.now += 6 * MINUTE
+    assert outage.urls() == [SCRIPT_1]
+    outage.now += 4 * MINUTE
+    assert outage.urls() == [SCRIPT_1]
+    assert len(outage.calls) == 2
+
+    outage.now += 23 * 60 * MINUTE
+    assert outage.urls() == [SCRIPT_1]
+    outage.now += 60 * MINUTE
+    assert outage.urls() == []
+
+
+def test_one_page_waits_for_a_new_list_and_the_others_use_the_old_one(outage, monkeypatch):
+    outage.urls()
+    outage.now += 6 * MINUTE
+    meanwhile = []
+
+    def slow_get(url, timeout):
+        meanwhile.append(outage.urls())
+        return mock.Mock(**{'json.return_value': [SCRIPT_2]})
+
+    monkeypatch.setattr(requests, 'get', slow_get)
+    assert outage.urls() == [SCRIPT_2]
+    assert meanwhile == [[SCRIPT_1]]
+    assert outage.urls() == [SCRIPT_2]
 
 
 def test_with_domain_encodes_and_keeps_query():
