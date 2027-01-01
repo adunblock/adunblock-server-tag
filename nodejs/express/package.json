@@ -1,6 +1,6 @@
 {
   "name": "@adunblock/server-tag-express",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Express middleware for server-side script loading and injection",
   "main": "dist/index.cjs",
   "module": "dist/index.mjs",

@@ -133,6 +133,86 @@ describe("domain", () => {
   });
 });
 
+describe("when the sources endpoint is slow or down", () => {
+  const MINUTE = 60_000;
+  let answer: (signal: AbortSignal) => Promise<Response>;
+  const good = async () => new Response(JSON.stringify([SCRIPT_1]));
+  const failing = async () => new Response("[]", { status: 500 });
+  const hanging = (signal: AbortSignal) =>
+    new Promise<Response>((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason));
+    });
+  const look = async (remoteUrl: string) => (await serverTagLoader({ remoteUrl })).js;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init: RequestInit) => {
+        requested.push(new URL(url));
+        return answer(init.signal!);
+      })
+    );
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("gives up after 3 seconds, and asks again only 5 minutes later", async () => {
+    const remoteUrl = sourcesUrl();
+    answer = hanging;
+    const started = performance.now();
+    expect(await look(remoteUrl)).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(3500);
+
+    vi.advanceTimersByTime(4 * MINUTE);
+    expect(await look(remoteUrl)).toEqual([]);
+    expect(requested).toHaveLength(1);
+
+    answer = good;
+    vi.advanceTimersByTime(2 * MINUTE);
+    expect(await look(remoteUrl)).toEqual([SCRIPT_1]);
+  });
+
+  it("keeps the last good list for a day, then none", async () => {
+    const remoteUrl = sourcesUrl();
+    answer = good;
+    await look(remoteUrl);
+
+    answer = failing;
+    vi.advanceTimersByTime(6 * MINUTE);
+    expect(await look(remoteUrl)).toEqual([SCRIPT_1]);
+    vi.advanceTimersByTime(4 * MINUTE);
+    expect(await look(remoteUrl)).toEqual([SCRIPT_1]);
+    expect(requested).toHaveLength(2);
+
+    vi.advanceTimersByTime(23 * 60 * MINUTE);
+    expect(await look(remoteUrl)).toEqual([SCRIPT_1]);
+    vi.advanceTimersByTime(60 * MINUTE);
+    expect(await look(remoteUrl)).toEqual([]);
+    expect(requested).toHaveLength(4);
+  });
+
+  it("makes one page wait for a new list, and the others use the old one", async () => {
+    const remoteUrl = sourcesUrl();
+    answer = good;
+    await look(remoteUrl);
+
+    vi.advanceTimersByTime(6 * MINUTE);
+    let respond!: (response: Response) => void;
+    answer = () => new Promise((resolve) => (respond = resolve));
+    const waiting = look(remoteUrl);
+    expect(await look(remoteUrl)).toEqual([SCRIPT_1]);
+    respond(new Response(JSON.stringify([SCRIPT_2])));
+    expect(await waiting).toEqual([SCRIPT_2]);
+    expect(await look(remoteUrl)).toEqual([SCRIPT_2]);
+    expect(requested).toHaveLength(2);
+  });
+});
+
 describe("renderScript (backward compatible)", () => {
   it("still receives every URL as { js }", async () => {
     const remoteUrl = sourcesUrl();

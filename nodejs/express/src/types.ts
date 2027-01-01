@@ -6,9 +6,9 @@ import type { Request, Response, NextFunction } from 'express';
 export interface ServerTagConfig {
   /** Cache interval in seconds */
   cacheInterval?: number;
-  /** Request timeout in milliseconds */
+  /** How long one attempt may take, in milliseconds */
   timeout?: number;
-  /** Number of retry attempts */
+  /** Number of attempts per lookup; 1 means no second try */
   retries?: number;
   /** Delay between retries in milliseconds */
   retryDelay?: number;
@@ -28,8 +28,10 @@ export interface ScriptDataResponse {
 export interface CacheEntry {
   /** Cached script data */
   data: ScriptDataResponse;
-  /** Timestamp when cached */
+  /** When the last good answer was asked for; 0 before the first one */
   timestamp: number;
+  /** No new lookup before this time */
+  retryAt?: number;
 }
 
 /**

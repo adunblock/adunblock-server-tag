@@ -1,12 +1,13 @@
 import { readFileSync } from 'node:fs';
-import { createServer, request, type Server } from 'node:http';
+import { createServer, request, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   serverTagMiddleware,
   generateScriptTags,
+  getScripts,
   injectScripts,
   withDomain,
   clearCache,
@@ -19,7 +20,10 @@ const SCRIPT_2 = 'https://two.example/b.js';
 // A stand-in for the sources endpoint: records each query it receives.
 let sources: Server;
 let sourcesUrl: string;
+let answer: (res: ServerResponse) => void;
 const queries: URLSearchParams[] = [];
+
+const good = (res: ServerResponse) => void res.end(JSON.stringify([SCRIPT_1, SCRIPT_2]));
 
 function listen(server: Server): Promise<string> {
   return new Promise(resolve => {
@@ -65,18 +69,20 @@ beforeAll(async () => {
   sources = createServer((req, res) => {
     queries.push(new URL(req.url!, 'http://x').searchParams);
     res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify([SCRIPT_1, SCRIPT_2]));
+    answer(res);
   });
   sourcesUrl = (await listen(sources)) + '/api/vendor_scripts';
 });
 
 afterAll(() => {
+  sources.closeAllConnections();
   sources.close();
 });
 
 beforeEach(() => {
   clearCache();
   queries.length = 0;
+  answer = good;
 });
 
 describe('generateScriptTags', () => {
@@ -165,6 +171,78 @@ describe('serverTagMiddleware', () => {
     expect(html).toBe(
       `<html><head><script data-cfasync="false" nowprocket src="${SCRIPT_1}" async data-code="12345678"></script>\n</head><body></body></html>`
     );
+  });
+});
+
+describe('when the sources endpoint is slow or down', () => {
+  const MINUTE = 60_000;
+  const GOOD = [SCRIPT_1, SCRIPT_2];
+  const look = async () => (await getScripts(sourcesUrl)).js;
+  const failing = (res: ServerResponse) => void res.writeHead(500).end();
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ['never answers', () => {}],
+    ['stalls after its headers', (res: ServerResponse) => void res.write('[')],
+  ])('gives up after 3 seconds when it %s, and asks again only 5 minutes later', async (_name, slow) => {
+    answer = slow;
+    const started = performance.now();
+    expect(await look()).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(3500);
+
+    vi.advanceTimersByTime(4 * MINUTE);
+    expect(await look()).toEqual([]);
+    expect(queries).toHaveLength(1);
+
+    answer = good;
+    vi.advanceTimersByTime(2 * MINUTE);
+    expect(await look()).toEqual(GOOD);
+  });
+
+  it('keeps the last good list for a day, then none', async () => {
+    await look();
+
+    answer = failing;
+    vi.advanceTimersByTime(6 * MINUTE);
+    expect(await look()).toEqual(GOOD);
+    vi.advanceTimersByTime(4 * MINUTE);
+    expect(await look()).toEqual(GOOD);
+    expect(queries).toHaveLength(2);
+
+    vi.advanceTimersByTime(23 * 60 * MINUTE);
+    expect(await look()).toEqual(GOOD);
+    vi.advanceTimersByTime(60 * MINUTE);
+    expect(await look()).toEqual([]);
+    expect(queries).toHaveLength(4);
+  });
+
+  it('makes one request wait for a new list, and the others use the old one', async () => {
+    await look();
+
+    vi.advanceTimersByTime(6 * MINUTE);
+    const asked = new Promise<ServerResponse>(resolve => (answer = resolve));
+    const waiting = look();
+    expect(await look()).toEqual(GOOD);
+    (await asked).end(JSON.stringify([SCRIPT_2]));
+    expect(await waiting).toEqual([SCRIPT_2]);
+    expect(await look()).toEqual([SCRIPT_2]);
+    expect(queries).toHaveLength(2);
+  });
+
+  it('tries again only as often as the caller asks for', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    answer = failing;
+    await getScripts(sourcesUrl, { retries: 3, retryDelay: 1 });
+    expect(queries).toHaveLength(3);
   });
 });
 
